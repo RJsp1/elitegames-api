@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { hasDatabase, query, queryOne } from '../config/database.js';
 import { getSupabase } from '../config/supabase.js';
 import { nowIso } from '../utils/date.js';
 import { AppError } from '../utils/app-error.js';
@@ -11,6 +12,17 @@ const tokens = new Map<string, RegistrationAccessTokenRecord>();
 const idempotency = new Map<string, PublicIdempotencyRecord>();
 
 const DEFAULT_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 dias
+
+function asIso(value: unknown): string {
+  if (value instanceof Date) return value.toISOString();
+  return String(value ?? '');
+}
+
+function asIsoOrNull(value: unknown): string | null {
+  if (value == null) return null;
+  if (value instanceof Date) return value.toISOString();
+  return String(value);
+}
 
 export function clearPublicAccessMemoryStore(): void {
   tokens.clear();
@@ -29,6 +41,29 @@ function idemKey(scope: string, requestId: string): string {
   return `${scope}::${requestId}`;
 }
 
+function mapToken(row: Record<string, unknown>): RegistrationAccessTokenRecord {
+  return {
+    id: String(row.id),
+    registrationId: String(row.registration_id),
+    tokenHash: String(row.token_hash),
+    expiresAt: asIso(row.expires_at),
+    revokedAt: asIsoOrNull(row.revoked_at),
+    createdAt: asIso(row.created_at),
+  };
+}
+
+function mapIdempotent(row: Record<string, unknown>): PublicIdempotencyRecord {
+  return {
+    id: String(row.id),
+    scope: String(row.scope),
+    requestId: String(row.request_id),
+    resourceType: String(row.resource_type),
+    resourceId: String(row.resource_id),
+    responseSnapshot: (row.response_snapshot as Record<string, unknown>) ?? null,
+    createdAt: asIso(row.created_at),
+  };
+}
+
 export class RegistrationAccessTokenRepository {
   async issueToken(
     registrationId: string,
@@ -45,6 +80,22 @@ export class RegistrationAccessTokenRepository {
       revokedAt: null,
       createdAt: now,
     };
+
+    if (hasDatabase()) {
+      try {
+        const row = await queryOne<Record<string, unknown>>(
+          `INSERT INTO registration_access_tokens
+             (id, registration_id, token_hash, expires_at, created_at)
+           VALUES ($1, $2, $3, $4, $5)
+           RETURNING *`,
+          [record.id, record.registrationId, record.tokenHash, record.expiresAt, record.createdAt],
+        );
+        if (!row) throw new Error('insert registration_access_tokens returned no row');
+        return { rawToken, record: mapToken(row) };
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
 
     const supabase = getSupabase();
     if (!supabase) {
@@ -66,20 +117,29 @@ export class RegistrationAccessTokenRepository {
     if (error) throw AppError.internal(error.message);
     return {
       rawToken,
-      record: {
-        id: String(data.id),
-        registrationId: String(data.registration_id),
-        tokenHash: String(data.token_hash),
-        expiresAt: String(data.expires_at),
-        revokedAt: (data.revoked_at as string) ?? null,
-        createdAt: String(data.created_at),
-      },
+      record: mapToken(data as Record<string, unknown>),
     };
   }
 
   async findValidByRawToken(rawToken: string): Promise<RegistrationAccessTokenRecord | null> {
     const tokenHash = hashAccessToken(rawToken);
     const now = Date.now();
+
+    if (hasDatabase()) {
+      try {
+        const row = await queryOne<Record<string, unknown>>(
+          `SELECT * FROM registration_access_tokens
+           WHERE token_hash = $1
+             AND revoked_at IS NULL
+             AND expires_at > $2::timestamptz
+           LIMIT 1`,
+          [tokenHash, new Date(now).toISOString()],
+        );
+        return row ? mapToken(row) : null;
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
 
     const supabase = getSupabase();
     if (!supabase) {
@@ -99,14 +159,7 @@ export class RegistrationAccessTokenRepository {
       .maybeSingle();
     if (error) throw AppError.internal(error.message);
     if (!data) return null;
-    return {
-      id: String(data.id),
-      registrationId: String(data.registration_id),
-      tokenHash: String(data.token_hash),
-      expiresAt: String(data.expires_at),
-      revokedAt: (data.revoked_at as string) ?? null,
-      createdAt: String(data.created_at),
-    };
+    return mapToken(data as Record<string, unknown>);
   }
 
   async findIdempotent(
@@ -114,6 +167,21 @@ export class RegistrationAccessTokenRepository {
     requestId: string,
   ): Promise<PublicIdempotencyRecord | null> {
     const key = idemKey(scope, requestId);
+
+    if (hasDatabase()) {
+      try {
+        const row = await queryOne<Record<string, unknown>>(
+          `SELECT * FROM public_idempotency_keys
+           WHERE scope = $1 AND request_id = $2
+           LIMIT 1`,
+          [scope, requestId],
+        );
+        return row ? mapIdempotent(row) : null;
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) return idempotency.get(key) ?? null;
 
@@ -125,18 +193,22 @@ export class RegistrationAccessTokenRepository {
       .maybeSingle();
     if (error) throw AppError.internal(error.message);
     if (!data) return null;
-    return {
-      id: String(data.id),
-      scope: String(data.scope),
-      requestId: String(data.request_id),
-      resourceType: String(data.resource_type),
-      resourceId: String(data.resource_id),
-      responseSnapshot: (data.response_snapshot as Record<string, unknown>) ?? null,
-      createdAt: String(data.created_at),
-    };
+    return mapIdempotent(data as Record<string, unknown>);
   }
 
   async deleteIdempotent(scope: string, requestId: string): Promise<void> {
+    if (hasDatabase()) {
+      try {
+        await query(
+          `DELETE FROM public_idempotency_keys WHERE scope = $1 AND request_id = $2`,
+          [scope, requestId],
+        );
+        return;
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) {
       idempotency.delete(idemKey(scope, requestId));
@@ -168,6 +240,35 @@ export class RegistrationAccessTokenRepository {
       createdAt: nowIso(),
     };
 
+    if (hasDatabase()) {
+      try {
+        const row = await queryOne<Record<string, unknown>>(
+          `INSERT INTO public_idempotency_keys
+             (id, scope, request_id, resource_type, resource_id, response_snapshot, created_at)
+           VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)
+           RETURNING *`,
+          [
+            record.id,
+            record.scope,
+            record.requestId,
+            record.resourceType,
+            record.resourceId,
+            JSON.stringify(record.responseSnapshot),
+            record.createdAt,
+          ],
+        );
+        if (!row) throw new Error('insert public_idempotency_keys returned no row');
+        return mapIdempotent(row);
+      } catch (err) {
+        const code = err && typeof err === 'object' && 'code' in err ? String((err as { code: unknown }).code) : '';
+        if (code === '23505') {
+          const existing = await this.findIdempotent(input.scope, input.requestId);
+          if (existing) return existing;
+        }
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) {
       idempotency.set(idemKey(input.scope, input.requestId), record);
@@ -189,7 +290,6 @@ export class RegistrationAccessTokenRepository {
       .single();
 
     if (error) {
-      // Concorrência: outra requisição gravou primeiro.
       if (String(error.code) === '23505') {
         const existing = await this.findIdempotent(input.scope, input.requestId);
         if (existing) return existing;
@@ -197,15 +297,7 @@ export class RegistrationAccessTokenRepository {
       throw AppError.internal(error.message);
     }
 
-    return {
-      id: String(data.id),
-      scope: String(data.scope),
-      requestId: String(data.request_id),
-      resourceType: String(data.resource_type),
-      resourceId: String(data.resource_id),
-      responseSnapshot: (data.response_snapshot as Record<string, unknown>) ?? null,
-      createdAt: String(data.created_at),
-    };
+    return mapIdempotent(data as Record<string, unknown>);
   }
 }
 

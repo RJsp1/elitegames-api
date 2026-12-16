@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { hasDatabase, query, queryOne } from '../config/database.js';
 import { getSupabase } from '../config/supabase.js';
 import { nowIso } from '../utils/date.js';
 import {
@@ -264,6 +265,58 @@ export class AuditLogRepository {
         after,
       };
 
+      if (hasDatabase()) {
+        try {
+          await query(
+            `INSERT INTO audit_logs
+               (id, action, entity_table, entity_id, actor_id, created_at, ip, before, after, reason)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10)`,
+            [
+              record.id,
+              record.action,
+              record.entityTable,
+              record.entityId,
+              toActorId(record.actor),
+              record.createdAt,
+              record.ip,
+              JSON.stringify(before),
+              JSON.stringify(after),
+              reason,
+            ],
+          );
+        } catch (error) {
+          const code =
+            error && typeof error === 'object' && 'code' in error
+              ? String((error as { code: unknown }).code)
+              : '';
+          if (code === '23505') {
+            return { ok: true, duplicated: true, record: null };
+          }
+          const sanitized = sanitizeAuditError(error);
+          logger.warn('Falha ao gravar audit log', {
+            message: sanitized.message,
+            code: sanitized.code,
+            action: record.action,
+            entityId: record.entityId ?? undefined,
+            entityTable: record.entityTable,
+          });
+          return {
+            ok: false,
+            duplicated: false,
+            record: null,
+            errorCode: sanitized.code,
+            errorMessage: sanitized.message,
+          };
+        }
+
+        logger.debug('audit', {
+          action: record.action,
+          entityTable: record.entityTable,
+          entityId: record.entityId ?? undefined,
+        });
+        return { ok: true, duplicated: false, record };
+      }
+
       const supabase = getSupabase();
       if (!supabase) {
         memoryStore.push(record);
@@ -341,6 +394,35 @@ export class AuditLogRepository {
     idempotencyKey?: string | null;
   }): Promise<boolean> {
     const key = (input.idempotencyKey ?? '').trim();
+
+    if (hasDatabase()) {
+      try {
+        const row = key
+          ? await queryOne<{ id: string }>(
+              `SELECT id FROM audit_logs
+               WHERE action = $1 AND entity_id = $2 AND reason ILIKE $3
+               LIMIT 1`,
+              [input.action, input.entityId, `%idemp:${key}%`],
+            )
+          : await queryOne<{ id: string }>(
+              `SELECT id FROM audit_logs
+               WHERE action = $1 AND entity_id = $2
+               LIMIT 1`,
+              [input.action, input.entityId],
+            );
+        return Boolean(row);
+      } catch (error) {
+        const sanitized = sanitizeAuditError(error);
+        logger.warn('Falha ao consultar audit log idempotente', {
+          message: sanitized.message,
+          code: sanitized.code,
+          action: input.action,
+          entityId: input.entityId,
+        });
+        return false;
+      }
+    }
+
     const supabase = getSupabase();
 
     if (!supabase) {
@@ -352,7 +434,7 @@ export class AuditLogRepository {
     }
 
     try {
-      let query = supabase
+      let q = supabase
         .from('audit_logs')
         .select('id')
         .eq('action', input.action)
@@ -360,10 +442,10 @@ export class AuditLogRepository {
         .limit(1);
 
       if (key) {
-        query = query.ilike('reason', `%idemp:${key}%`);
+        q = q.ilike('reason', `%idemp:${key}%`);
       }
 
-      const { data, error } = await query;
+      const { data, error } = await q;
       if (error) {
         const sanitized = sanitizeAuditError(error);
         logger.warn('Falha ao consultar audit log idempotente', {
@@ -453,6 +535,79 @@ export class AuditLogRepository {
       return true;
     };
 
+    if (hasDatabase()) {
+      try {
+        const params: unknown[] = [];
+        const where: string[] = [];
+        if (input.action) {
+          params.push(input.action);
+          where.push(`action = $${params.length}`);
+        }
+        if (input.entityIds && input.entityIds.length > 0) {
+          params.push(input.entityIds);
+          where.push(`entity_id = ANY($${params.length}::uuid[])`);
+        }
+        if (input.dateFrom) {
+          params.push(input.dateFrom);
+          where.push(`created_at >= $${params.length}::timestamptz`);
+        }
+        if (input.dateTo) {
+          params.push(input.dateTo);
+          where.push(`created_at <= $${params.length}::timestamptz`);
+        }
+        const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+
+        const countRow = await queryOne<{ count: string }>(
+          `SELECT count(*)::text AS count FROM audit_logs ${whereSql}`,
+          params,
+        );
+        const total = Number(countRow?.count ?? 0);
+
+        const listParams = [...params, pageSize, offset];
+        const limitIdx = params.length + 1;
+        const offsetIdx = params.length + 2;
+        const { rows } = await query<Record<string, unknown>>(
+          `SELECT id, action, entity_table, entity_id, actor_id, created_at, ip, before, after, reason
+           FROM audit_logs
+           ${whereSql}
+           ORDER BY created_at DESC
+           LIMIT $${limitIdx} OFFSET $${offsetIdx}`,
+          listParams,
+        );
+
+        const items = rows.map((row) => ({
+          id: String(row.id),
+          action: String(row.action),
+          entityType: String(row.entity_table ?? ''),
+          entityTable: String(row.entity_table ?? ''),
+          entityId: (row.entity_id as string | null) ?? null,
+          actor: (row.actor_id as string | null) ?? null,
+          metadata: {
+            before: row.before ?? null,
+            after: row.after ?? null,
+            reason: row.reason ?? null,
+          },
+          createdAt:
+            row.created_at instanceof Date
+              ? row.created_at.toISOString()
+              : String(row.created_at),
+          ip: (row.ip as string | null) ?? null,
+          reason: (row.reason as string | null) ?? null,
+          before: row.before ?? null,
+          after: row.after ?? null,
+        }));
+
+        return { items, total };
+      } catch (error) {
+        const sanitized = sanitizeAuditError(error);
+        logger.warn('Falha ao listar audit logs filtrados', {
+          message: sanitized.message,
+          code: sanitized.code,
+        });
+        return { items: [], total: 0 };
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) {
       const filtered = [...memoryStore].filter(matches).sort((a, b) =>
@@ -465,7 +620,7 @@ export class AuditLogRepository {
     }
 
     try {
-      let query = supabase
+      let q = supabase
         .from('audit_logs')
         .select(
           'id, action, entity_table, entity_id, actor_id, created_at, ip, before, after, reason',
@@ -474,14 +629,14 @@ export class AuditLogRepository {
         .order('created_at', { ascending: false })
         .range(offset, offset + pageSize - 1);
 
-      if (input.action) query = query.eq('action', input.action);
+      if (input.action) q = q.eq('action', input.action);
       if (input.entityIds && input.entityIds.length > 0) {
-        query = query.in('entity_id', input.entityIds);
+        q = q.in('entity_id', input.entityIds);
       }
-      if (input.dateFrom) query = query.gte('created_at', input.dateFrom);
-      if (input.dateTo) query = query.lte('created_at', input.dateTo);
+      if (input.dateFrom) q = q.gte('created_at', input.dateFrom);
+      if (input.dateTo) q = q.lte('created_at', input.dateTo);
 
-      const { data, error, count } = await query;
+      const { data, error, count } = await q;
       if (error) {
         const sanitized = sanitizeAuditError(error);
         logger.warn('Falha ao listar audit logs filtrados', {

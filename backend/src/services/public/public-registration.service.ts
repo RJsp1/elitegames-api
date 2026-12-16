@@ -10,6 +10,7 @@ import {
   paymentRepository,
 } from '../../repositories/payment.repository.js';
 import { registrationAccessTokenRepository } from '../../repositories/registration-access-token.repository.js';
+import { hasDatabase, query, queryOne } from '../../config/database.js';
 import { getSupabase } from '../../config/supabase.js';
 import { assertValidCpf, maskCpfDisplay, normalizeCpfDigits } from '../../utils/cpf.js';
 import { AppError } from '../../utils/app-error.js';
@@ -41,38 +42,31 @@ type PublicCouponRow = {
   discount_value: number;
 };
 
-/** Valida cupom ativo no Supabase e devolve o total com desconto (em reais). */
-async function resolveTotalWithOptionalCoupon(opts: {
-  eventId: string;
-  priceCents: number;
-  couponCode?: string | null;
-}): Promise<{ totalPrice: number; coupon: PublicCouponRow | null }> {
-  const base = totalPriceFromCents(opts.priceCents);
-  const code = opts.couponCode?.trim().toUpperCase();
-  if (!code) return { totalPrice: base, coupon: null };
+type CouponDbRow = {
+  id: unknown;
+  code: unknown;
+  discount_type: unknown;
+  discount_value: unknown;
+  is_active: unknown;
+  starts_at: unknown;
+  ends_at: unknown;
+  max_uses: unknown;
+  uses_count: unknown;
+  event_id: unknown;
+};
 
-  const supabase = getSupabase();
-  if (!supabase) {
-    throw AppError.badRequest('Cupom indisponível no momento', 'COUPON_UNAVAILABLE');
-  }
-
-  const { data, error } = await supabase
-    .from('coupons')
-    .select(
-      'id, code, discount_type, discount_value, is_active, starts_at, ends_at, max_uses, uses_count, event_id, deleted_at',
-    )
-    .eq('code', code)
-    .is('deleted_at', null)
-    .maybeSingle();
-
-  if (error) throw AppError.internal(error.message);
-  if (!data || data.is_active !== true) {
+function applyCouponDiscount(
+  opts: { eventId: string; priceCents: number },
+  data: CouponDbRow,
+): { totalPrice: number; coupon: PublicCouponRow } {
+  if (data.is_active !== true) {
     throw AppError.badRequest('Cupom inválido ou inativo', 'COUPON_INVALID');
   }
   if (data.event_id && String(data.event_id) !== opts.eventId) {
     throw AppError.badRequest('Cupom não válido para este evento', 'COUPON_EVENT_MISMATCH');
   }
 
+  const base = totalPriceFromCents(opts.priceCents);
   const now = Date.now();
   if (data.starts_at && new Date(String(data.starts_at)).getTime() > now) {
     throw AppError.badRequest('Cupom ainda não está válido', 'COUPON_NOT_STARTED');
@@ -106,7 +100,70 @@ async function resolveTotalWithOptionalCoupon(opts: {
   };
 }
 
+/** Valida cupom ativo e devolve o total com desconto (em reais). */
+async function resolveTotalWithOptionalCoupon(opts: {
+  eventId: string;
+  priceCents: number;
+  couponCode?: string | null;
+}): Promise<{ totalPrice: number; coupon: PublicCouponRow | null }> {
+  const base = totalPriceFromCents(opts.priceCents);
+  const code = opts.couponCode?.trim().toUpperCase();
+  if (!code) return { totalPrice: base, coupon: null };
+
+  if (hasDatabase()) {
+    try {
+      const data = await queryOne<CouponDbRow>(
+        `SELECT id, code, discount_type, discount_value, is_active, starts_at, ends_at,
+                max_uses, uses_count, event_id, deleted_at
+         FROM coupons
+         WHERE code = $1 AND deleted_at IS NULL
+         LIMIT 1`,
+        [code],
+      );
+      if (!data) {
+        throw AppError.badRequest('Cupom inválido ou inativo', 'COUPON_INVALID');
+      }
+      return applyCouponDiscount(opts, data);
+    } catch (err) {
+      if (err instanceof AppError) throw err;
+      throw AppError.internal(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  const supabase = getSupabase();
+  if (!supabase) {
+    throw AppError.badRequest('Cupom indisponível no momento', 'COUPON_UNAVAILABLE');
+  }
+
+  const { data, error } = await supabase
+    .from('coupons')
+    .select(
+      'id, code, discount_type, discount_value, is_active, starts_at, ends_at, max_uses, uses_count, event_id, deleted_at',
+    )
+    .eq('code', code)
+    .is('deleted_at', null)
+    .maybeSingle();
+
+  if (error) throw AppError.internal(error.message);
+  if (!data) {
+    throw AppError.badRequest('Cupom inválido ou inativo', 'COUPON_INVALID');
+  }
+  return applyCouponDiscount(opts, data as CouponDbRow);
+}
+
 async function bumpCouponUses(couponId: string): Promise<void> {
+  if (hasDatabase()) {
+    try {
+      await query(
+        `UPDATE coupons SET uses_count = COALESCE(uses_count, 0) + 1 WHERE id = $1`,
+        [couponId],
+      );
+    } catch {
+      // best-effort
+    }
+    return;
+  }
+
   const supabase = getSupabase();
   if (!supabase) return;
   const { data } = await supabase
