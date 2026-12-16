@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { hasDatabase, queryOne } from '../config/database.js';
+import { hasDatabase, query, queryOne } from '../config/database.js';
 import { getSupabase } from '../config/supabase.js';
 import type {
   AthleteRecord,
@@ -103,6 +103,23 @@ function seedMockProvider(): void {
 
 seedMockProvider();
 
+function asIso(value: unknown): string {
+  if (value instanceof Date) return value.toISOString();
+  return String(value ?? '');
+}
+
+function asIsoOrNull(value: unknown): string | null {
+  if (value == null) return null;
+  if (value instanceof Date) return value.toISOString();
+  return String(value);
+}
+
+function pgErrorCode(err: unknown): string {
+  return err && typeof err === 'object' && 'code' in err
+    ? String((err as { code: unknown }).code)
+    : '';
+}
+
 /** Seed helpers para testes. */
 export function seedRegistrationForTest(
   partial: Partial<RegistrationRecord> & { id: string; totalPrice: number },
@@ -179,7 +196,7 @@ function mapAthleteRow(row: Record<string, unknown>): AthleteRecord {
     cpf: String(row.cpf ?? ''),
     email: (row.email as string) ?? null,
     phone: (row.phone as string) ?? null,
-    birthDate: (row.birth_date as string) ?? null,
+    birthDate: asIsoOrNull(row.birth_date),
     gender: (row.gender as string) ?? null,
     shirtSize: (row.shirt_size as string) ?? null,
     emergencyName: (row.emergency_name as string) ?? null,
@@ -248,8 +265,61 @@ function mapRegistration(row: Record<string, unknown>): RegistrationRecord {
     couponId: (row.coupon_id as string) ?? null,
     status: row.status as RegistrationStatus,
     reservationId: (row.reservation_id as string) ?? null,
-    createdAt: String(row.created_at),
-    updatedAt: String(row.updated_at),
+    createdAt: asIso(row.created_at),
+    updatedAt: asIso(row.updated_at),
+  };
+}
+
+function mapReservation(row: Record<string, unknown>): ReservationRecord {
+  return {
+    id: String(row.id),
+    registrationId: String(row.registration_id),
+    categoryId: (row.category_id as string) ?? null,
+    paymentId: (row.payment_id as string) ?? null,
+    quantity: Number(row.quantity ?? 1),
+    status: row.status as ReservationStatus,
+    reservedAt: asIsoOrNull(row.reserved_at),
+    expiresAt: asIsoOrNull(row.expires_at),
+    confirmedAt: asIsoOrNull(row.confirmed_at),
+    releasedAt: asIsoOrNull(row.released_at),
+    createdAt: asIso(row.created_at),
+    updatedAt: asIso(row.updated_at),
+  };
+}
+
+function mapWaiver(row: Record<string, unknown>): WaiverRecord {
+  return {
+    id: String(row.id),
+    registrationId: String(row.registration_id),
+    athleteId: (row.athlete_id as string) ?? null,
+    regulationAccepted: Boolean(row.regulation_accepted),
+    lgpdAccepted: Boolean(row.lgpd_accepted),
+    imageUseAccepted: Boolean(row.image_use_accepted),
+    fitnessDeclarationAccepted: Boolean(row.fitness_declaration_accepted),
+    signatureUrl: (row.signature_url as string) ?? null,
+    signedAt: asIsoOrNull(row.signed_at),
+  };
+}
+
+function mapGuardian(row: Record<string, unknown>): GuardianRecord {
+  return {
+    id: String(row.id),
+    athleteId: String(row.athlete_id),
+    fullName: String(row.full_name),
+    cpf: String(row.cpf),
+    phone: String(row.phone),
+    email: (row.email as string) ?? null,
+    relationship: String(row.relationship ?? 'responsável'),
+  };
+}
+
+function mapTeam(row: Record<string, unknown>): TeamRecord {
+  return {
+    id: String(row.id),
+    eventId: String(row.event_id),
+    categoryId: String(row.category_id),
+    name: String(row.name),
+    isPublic: Boolean(row.is_public),
   };
 }
 
@@ -271,11 +341,11 @@ function mapPayment(row: Record<string, unknown>): PaymentRecord {
     providerChargeId: (row.provider_charge_id as string) ?? null,
     txid: (row.txid as string) ?? null,
     endToEndId: (row.end_to_end_id as string) ?? null,
-    expiresAt: (row.expires_at as string) ?? null,
-    paidAt: (row.paid_at as string) ?? null,
+    expiresAt: asIsoOrNull(row.expires_at),
+    paidAt: asIsoOrNull(row.paid_at),
     pricingSnapshot: (row.pricing_snapshot as Record<string, unknown>) ?? null,
-    createdAt: String(row.created_at),
-    updatedAt: String(row.updated_at),
+    createdAt: asIso(row.created_at),
+    updatedAt: asIso(row.updated_at),
   };
 }
 
@@ -291,12 +361,12 @@ function mapCharge(row: Record<string, unknown>): PaymentChargeRecord {
     qrCodeImageUrl: (row.qr_code_image_url as string) ?? null,
     amount: Number(row.amount),
     status: row.status as PaymentStatusV2,
-    expiresAt: (row.expires_at as string) ?? null,
+    expiresAt: asIsoOrNull(row.expires_at),
     rawRequest: (row.raw_request as Record<string, unknown>) ?? null,
     rawResponse: (row.raw_response as Record<string, unknown>) ?? null,
     isCurrent: Boolean(row.is_current),
-    createdAt: String(row.created_at),
-    updatedAt: String(row.updated_at),
+    createdAt: asIso(row.created_at),
+    updatedAt: asIso(row.updated_at),
   };
 }
 
@@ -311,13 +381,25 @@ function mapEvent(row: Record<string, unknown>): PaymentEventRecord {
     signatureValid: row.signature_valid == null ? null : Boolean(row.signature_valid),
     processed: Boolean(row.processed),
     processingError: (row.processing_error as string) ?? null,
-    receivedAt: String(row.received_at),
-    processedAt: (row.processed_at as string) ?? null,
+    receivedAt: asIso(row.received_at),
+    processedAt: asIsoOrNull(row.processed_at),
   };
 }
 
 export class PaymentRepository {
   async findRegistrationById(registrationId: string): Promise<RegistrationRecord | null> {
+    if (hasDatabase()) {
+      try {
+        const row = await queryOne<Record<string, unknown>>(
+          `SELECT * FROM registrations WHERE id = $1 LIMIT 1`,
+          [registrationId],
+        );
+        return row ? mapRegistration(row) : null;
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) return registrations.get(registrationId) ?? null;
 
@@ -338,6 +420,55 @@ export class PaymentRepository {
     registrationId: string,
     format?: string | null,
   ): Promise<AthleteRecord> {
+    if (hasDatabase()) {
+      try {
+        const { rows: links } = await query<Record<string, unknown>>(
+          `SELECT id, registration_id, athlete_id, role
+           FROM registration_athletes
+           WHERE registration_id = $1`,
+          [registrationId],
+        );
+        if (links.length === 0) {
+          throw AppError.unprocessable(
+            'Nenhum atleta vinculado à inscrição',
+            'ATHLETE_NOT_LINKED',
+          );
+        }
+        const mapped = links.map((row) => ({
+          id: String(row.id),
+          registrationId: String(row.registration_id),
+          athleteId: String(row.athlete_id),
+          role: (row.role as string) ?? null,
+        }));
+        const preferred =
+          mapped.find((l) => (l.role ?? '').toLowerCase() === 'athlete_a') ??
+          ((format ?? '').toLowerCase() === 'individual' ? mapped[0] : undefined) ??
+          mapped[0];
+        if (!preferred) {
+          throw AppError.unprocessable(
+            'Nenhum atleta vinculado à inscrição',
+            'ATHLETE_NOT_LINKED',
+          );
+        }
+        const athleteRow = await queryOne<Record<string, unknown>>(
+          `SELECT id, full_name, cpf, email, phone, birth_date, gender, shirt_size,
+                  emergency_name, emergency_phone, medical_restrictions
+           FROM athletes WHERE id = $1 LIMIT 1`,
+          [preferred.athleteId],
+        );
+        if (!athleteRow) {
+          throw AppError.unprocessable(
+            'Atleta vinculado não encontrado',
+            'ATHLETE_NOT_LINKED',
+          );
+        }
+        return mapAthleteRow(athleteRow);
+      } catch (err) {
+        if (err instanceof AppError) throw err;
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
 
     if (!supabase) {
@@ -423,6 +554,20 @@ export class PaymentRepository {
   }
 
   async findProviderByCode(code: string): Promise<PaymentProviderRecord | null> {
+    if (hasDatabase()) {
+      try {
+        const row = await queryOne<Record<string, unknown>>(
+          `SELECT * FROM payment_providers
+           WHERE code = $1 AND is_active = true
+           LIMIT 1`,
+          [code],
+        );
+        return row ? mapProvider(row) : null;
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) {
       for (const p of providers.values()) {
@@ -480,6 +625,47 @@ export class PaymentRepository {
       createdAt: now,
       updatedAt: now,
     };
+
+    if (hasDatabase()) {
+      try {
+        const row = await queryOne<Record<string, unknown>>(
+          `INSERT INTO payments (
+             id, registration_id, team_id, athlete_id, provider_id,
+             amount, discount_amount, fee_amount, total_amount, currency,
+             payment_method, status, external_reference, pricing_snapshot,
+             created_at, updated_at
+           ) VALUES (
+             $1, $2, $3, $4, $5,
+             $6, $7, $8, $9, $10,
+             $11, $12, $13, $14::jsonb,
+             $15, $16
+           )
+           RETURNING *`,
+          [
+            record.id,
+            record.registrationId,
+            record.teamId,
+            record.athleteId,
+            record.providerId,
+            record.amount,
+            record.discountAmount,
+            record.feeAmount,
+            record.totalAmount,
+            record.currency,
+            record.paymentMethod,
+            record.status,
+            record.externalReference,
+            record.pricingSnapshot != null ? JSON.stringify(record.pricingSnapshot) : null,
+            record.createdAt,
+            record.updatedAt,
+          ],
+        );
+        if (!row) throw new Error('insert payments returned no row');
+        return mapPayment(row);
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
 
     const supabase = getSupabase();
     if (!supabase) {
@@ -549,6 +735,53 @@ export class PaymentRepository {
       updatedAt: now,
     };
 
+    if (hasDatabase()) {
+      try {
+        if (record.isCurrent) {
+          await query(
+            `UPDATE payment_charges
+             SET is_current = false, updated_at = $2
+             WHERE payment_id = $1 AND is_current = true`,
+            [record.paymentId, now],
+          );
+        }
+        const row = await queryOne<Record<string, unknown>>(
+          `INSERT INTO payment_charges (
+             id, payment_id, provider_id, txid, provider_charge_id,
+             pix_copy_paste, qr_code_data, qr_code_image_url, amount, status,
+             expires_at, raw_request, raw_response, is_current, created_at, updated_at
+           ) VALUES (
+             $1, $2, $3, $4, $5,
+             $6, $7, $8, $9, $10,
+             $11, $12::jsonb, $13::jsonb, $14, $15, $16
+           )
+           RETURNING *`,
+          [
+            record.id,
+            record.paymentId,
+            record.providerId,
+            record.txid,
+            record.providerChargeId,
+            record.pixCopyPaste,
+            record.qrCodeData,
+            record.qrCodeImageUrl,
+            record.amount,
+            record.status,
+            record.expiresAt,
+            record.rawRequest != null ? JSON.stringify(record.rawRequest) : null,
+            record.rawResponse != null ? JSON.stringify(record.rawResponse) : null,
+            record.isCurrent,
+            record.createdAt,
+            record.updatedAt,
+          ],
+        );
+        if (!row) throw new Error('insert payment_charges returned no row');
+        return mapCharge(row);
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) {
       if (record.isCurrent) {
@@ -598,6 +831,18 @@ export class PaymentRepository {
   }
 
   async findPaymentById(paymentId: string): Promise<PaymentRecord | null> {
+    if (hasDatabase()) {
+      try {
+        const row = await queryOne<Record<string, unknown>>(
+          `SELECT * FROM payments WHERE id = $1 LIMIT 1`,
+          [paymentId],
+        );
+        return row ? mapPayment(row) : null;
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) return payments.get(paymentId) ?? null;
 
@@ -607,6 +852,18 @@ export class PaymentRepository {
   }
 
   async findPaymentByTxid(txid: string): Promise<PaymentRecord | null> {
+    if (hasDatabase()) {
+      try {
+        const row = await queryOne<Record<string, unknown>>(
+          `SELECT * FROM payments WHERE txid = $1 LIMIT 1`,
+          [txid],
+        );
+        return row ? mapPayment(row) : null;
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) {
       const id = txidToPaymentId.get(txid);
@@ -623,6 +880,21 @@ export class PaymentRepository {
   }
 
   async findPaymentByProviderChargeId(providerChargeId: string): Promise<PaymentRecord | null> {
+    if (hasDatabase()) {
+      try {
+        const row = await queryOne<Record<string, unknown>>(
+          `SELECT * FROM payments
+           WHERE provider_charge_id = $1
+           ORDER BY created_at DESC
+           LIMIT 1`,
+          [providerChargeId],
+        );
+        return row ? mapPayment(row) : null;
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) {
       for (const p of payments.values()) {
@@ -643,6 +915,20 @@ export class PaymentRepository {
   }
 
   async findCurrentChargeByPaymentId(paymentId: string): Promise<PaymentChargeRecord | null> {
+    if (hasDatabase()) {
+      try {
+        const row = await queryOne<Record<string, unknown>>(
+          `SELECT * FROM payment_charges
+           WHERE payment_id = $1 AND is_current = true
+           LIMIT 1`,
+          [paymentId],
+        );
+        return row ? mapCharge(row) : null;
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) {
       for (const c of charges.values()) {
@@ -674,31 +960,81 @@ export class PaymentRepository {
     },
   ): Promise<PaymentRecord> {
     const now = nowIso();
-    const supabase = getSupabase();
 
-    if (!supabase) {
-      const existing = payments.get(paymentId);
-      if (!existing) throw AppError.notFound('Pagamento não encontrado');
-      const updated: PaymentRecord = {
-        ...existing,
-        status,
-        updatedAt: now,
-        ...(data?.txid !== undefined ? { txid: data.txid } : {}),
-        ...(data?.providerChargeId !== undefined
-          ? { providerChargeId: data.providerChargeId }
-          : {}),
-        ...(data?.endToEndId !== undefined ? { endToEndId: data.endToEndId } : {}),
-        ...(data?.expiresAt !== undefined ? { expiresAt: data.expiresAt } : {}),
-        ...(data?.paidAt !== undefined ? { paidAt: data.paidAt } : {}),
-        ...(data?.pricingSnapshot !== undefined
-          ? { pricingSnapshot: data.pricingSnapshot }
-          : {}),
-      };
-      payments.set(paymentId, updated);
-      if (updated.txid) txidToPaymentId.set(updated.txid, paymentId);
-      return updated;
+    if (!hasDatabase()) {
+      const supabaseEarly = getSupabase();
+      if (!supabaseEarly) {
+        const existing = payments.get(paymentId);
+        if (!existing) throw AppError.notFound('Pagamento não encontrado');
+        const updated: PaymentRecord = {
+          ...existing,
+          status,
+          updatedAt: now,
+          ...(data?.txid !== undefined ? { txid: data.txid } : {}),
+          ...(data?.providerChargeId !== undefined
+            ? { providerChargeId: data.providerChargeId }
+            : {}),
+          ...(data?.endToEndId !== undefined ? { endToEndId: data.endToEndId } : {}),
+          ...(data?.expiresAt !== undefined ? { expiresAt: data.expiresAt } : {}),
+          ...(data?.paidAt !== undefined ? { paidAt: data.paidAt } : {}),
+          ...(data?.pricingSnapshot !== undefined
+            ? { pricingSnapshot: data.pricingSnapshot }
+            : {}),
+        };
+        payments.set(paymentId, updated);
+        if (updated.txid) txidToPaymentId.set(updated.txid, paymentId);
+        return updated;
+      }
+    } else {
+      try {
+        const sets: string[] = ['status = $2', 'updated_at = $3'];
+        const params: unknown[] = [paymentId, status, now];
+        let idx = 4;
+        if (data?.txid !== undefined) {
+          sets.push(`txid = $${idx}`);
+          params.push(data.txid);
+          idx += 1;
+        }
+        if (data?.providerChargeId !== undefined) {
+          sets.push(`provider_charge_id = $${idx}`);
+          params.push(data.providerChargeId);
+          idx += 1;
+        }
+        if (data?.endToEndId !== undefined) {
+          sets.push(`end_to_end_id = $${idx}`);
+          params.push(data.endToEndId);
+          idx += 1;
+        }
+        if (data?.expiresAt !== undefined) {
+          sets.push(`expires_at = $${idx}`);
+          params.push(data.expiresAt);
+          idx += 1;
+        }
+        if (data?.paidAt !== undefined) {
+          sets.push(`paid_at = $${idx}`);
+          params.push(data.paidAt);
+          idx += 1;
+        }
+        if (data?.pricingSnapshot !== undefined) {
+          sets.push(`pricing_snapshot = $${idx}::jsonb`);
+          params.push(
+            data.pricingSnapshot != null ? JSON.stringify(data.pricingSnapshot) : null,
+          );
+          idx += 1;
+        }
+        const row = await queryOne<Record<string, unknown>>(
+          `UPDATE payments SET ${sets.join(', ')} WHERE id = $1 RETURNING *`,
+          params,
+        );
+        if (!row) throw AppError.notFound('Pagamento não encontrado');
+        return mapPayment(row);
+      } catch (err) {
+        if (err instanceof AppError) throw err;
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
     }
 
+    const supabase = getSupabase()!;
     const payload: Record<string, unknown> = { status, updated_at: now };
     if (data?.txid !== undefined) payload.txid = data.txid;
     if (data?.providerChargeId !== undefined) payload.provider_charge_id = data.providerChargeId;
@@ -727,6 +1063,39 @@ export class PaymentRepository {
     },
   ): Promise<PaymentChargeRecord> {
     const now = nowIso();
+
+    if (hasDatabase()) {
+      try {
+        const sets: string[] = ['status = $2', 'updated_at = $3'];
+        const params: unknown[] = [chargeId, status, now];
+        let idx = 4;
+        if (data?.rawResponse !== undefined) {
+          sets.push(`raw_response = $${idx}::jsonb`);
+          params.push(data.rawResponse != null ? JSON.stringify(data.rawResponse) : null);
+          idx += 1;
+        }
+        if (data?.expiresAt !== undefined) {
+          sets.push(`expires_at = $${idx}`);
+          params.push(data.expiresAt);
+          idx += 1;
+        }
+        if (data?.isCurrent !== undefined) {
+          sets.push(`is_current = $${idx}`);
+          params.push(data.isCurrent);
+          idx += 1;
+        }
+        const row = await queryOne<Record<string, unknown>>(
+          `UPDATE payment_charges SET ${sets.join(', ')} WHERE id = $1 RETURNING *`,
+          params,
+        );
+        if (!row) throw AppError.notFound('Cobrança não encontrada');
+        return mapCharge(row);
+      } catch (err) {
+        if (err instanceof AppError) throw err;
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
 
     if (!supabase) {
@@ -760,6 +1129,20 @@ export class PaymentRepository {
   }
 
   async listChargesByPaymentId(paymentId: string): Promise<PaymentChargeRecord[]> {
+    if (hasDatabase()) {
+      try {
+        const { rows } = await query<Record<string, unknown>>(
+          `SELECT * FROM payment_charges
+           WHERE payment_id = $1
+           ORDER BY created_at DESC`,
+          [paymentId],
+        );
+        return rows.map((row) => mapCharge(row));
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) {
       return Array.from(charges.values())
@@ -777,6 +1160,20 @@ export class PaymentRepository {
   }
 
   async listPaymentsByRegistrationId(registrationId: string): Promise<PaymentRecord[]> {
+    if (hasDatabase()) {
+      try {
+        const { rows } = await query<Record<string, unknown>>(
+          `SELECT * FROM payments
+           WHERE registration_id = $1
+           ORDER BY created_at DESC`,
+          [registrationId],
+        );
+        return rows.map((row) => mapPayment(row));
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) {
       return Array.from(payments.values())
@@ -829,6 +1226,43 @@ export class PaymentRepository {
       processedAt: data.processedAt ?? null,
     };
 
+    if (hasDatabase()) {
+      try {
+        const row = await queryOne<Record<string, unknown>>(
+          `INSERT INTO payment_events (
+             id, payment_id, provider_id, event_type, external_event_id,
+             payload, signature_valid, processed, processing_error,
+             received_at, processed_at
+           ) VALUES (
+             $1, $2, $3, $4, $5,
+             $6::jsonb, $7, $8, $9,
+             $10, $11
+           )
+           RETURNING *`,
+          [
+            record.id,
+            record.paymentId,
+            record.providerId,
+            record.eventType,
+            record.externalEventId,
+            JSON.stringify(record.payload ?? null),
+            record.signatureValid,
+            record.processed,
+            record.processingError,
+            record.receivedAt,
+            record.processedAt,
+          ],
+        );
+        if (!row) throw new Error('insert payment_events returned no row');
+        return mapEvent(row);
+      } catch (err) {
+        if (pgErrorCode(err) === '23505') {
+          throw AppError.conflict('Evento duplicado', 'DUPLICATE_EVENT');
+        }
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) {
       events.set(record.id, record);
@@ -864,6 +1298,18 @@ export class PaymentRepository {
   }
 
   async findPaymentEventByExternalId(externalEventId: string): Promise<PaymentEventRecord | null> {
+    if (hasDatabase()) {
+      try {
+        const row = await queryOne<Record<string, unknown>>(
+          `SELECT * FROM payment_events WHERE external_event_id = $1 LIMIT 1`,
+          [externalEventId],
+        );
+        return row ? mapEvent(row) : null;
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) {
       const id = externalEventIndex.get(externalEventId);
@@ -880,6 +1326,18 @@ export class PaymentRepository {
   }
 
   async findPaymentEventById(id: string): Promise<PaymentEventRecord | null> {
+    if (hasDatabase()) {
+      try {
+        const row = await queryOne<Record<string, unknown>>(
+          `SELECT * FROM payment_events WHERE id = $1 LIMIT 1`,
+          [id],
+        );
+        return row ? mapEvent(row) : null;
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) return events.get(id) ?? null;
 
@@ -889,6 +1347,20 @@ export class PaymentRepository {
   }
 
   async listPaymentEvents(limit = 50): Promise<PaymentEventRecord[]> {
+    if (hasDatabase()) {
+      try {
+        const { rows } = await query<Record<string, unknown>>(
+          `SELECT * FROM payment_events
+           ORDER BY received_at DESC
+           LIMIT $1`,
+          [limit],
+        );
+        return rows.map((row) => mapEvent(row));
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) {
       return Array.from(events.values())
@@ -907,6 +1379,21 @@ export class PaymentRepository {
 
   async markPaymentEventProcessed(eventId: string): Promise<void> {
     const now = nowIso();
+
+    if (hasDatabase()) {
+      try {
+        await query(
+          `UPDATE payment_events
+           SET processed = true, processed_at = $2, processing_error = NULL
+           WHERE id = $1`,
+          [eventId, now],
+        );
+        return;
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) {
       const existing = events.get(eventId);
@@ -930,6 +1417,21 @@ export class PaymentRepository {
 
   async markPaymentEventFailed(eventId: string, errorMessage: string): Promise<void> {
     const now = nowIso();
+
+    if (hasDatabase()) {
+      try {
+        await query(
+          `UPDATE payment_events
+           SET processed = false, processing_error = $2, processed_at = $3
+           WHERE id = $1`,
+          [eventId, errorMessage, now],
+        );
+        return;
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) {
       const existing = events.get(eventId);
@@ -960,6 +1462,24 @@ export class PaymentRepository {
     status: RegistrationStatus,
   ): Promise<RegistrationRecord> {
     const now = nowIso();
+
+    if (hasDatabase()) {
+      try {
+        const row = await queryOne<Record<string, unknown>>(
+          `UPDATE registrations
+           SET status = $2, updated_at = $3
+           WHERE id = $1
+           RETURNING *`,
+          [registrationId, status, now],
+        );
+        if (!row) throw AppError.notFound('Inscrição não encontrada');
+        return mapRegistration(row);
+      } catch (err) {
+        if (err instanceof AppError) throw err;
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) {
       const existing = registrations.get(registrationId);
@@ -985,6 +1505,24 @@ export class PaymentRepository {
     input: { totalPrice: number; couponId: string | null },
   ): Promise<RegistrationRecord> {
     const now = nowIso();
+
+    if (hasDatabase()) {
+      try {
+        const row = await queryOne<Record<string, unknown>>(
+          `UPDATE registrations
+           SET total_price = $2, coupon_id = $3, updated_at = $4
+           WHERE id = $1
+           RETURNING *`,
+          [registrationId, input.totalPrice, input.couponId, now],
+        );
+        if (!row) throw AppError.notFound('Inscrição não encontrada');
+        return mapRegistration(row);
+      } catch (err) {
+        if (err instanceof AppError) throw err;
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) {
       const existing = registrations.get(registrationId);
@@ -1023,6 +1561,25 @@ export class PaymentRepository {
     paymentId: string,
   ): Promise<ReservationRecord | null> {
     const now = nowIso();
+
+    if (hasDatabase()) {
+      try {
+        const row = await queryOne<Record<string, unknown>>(
+          `UPDATE registration_reservations
+           SET payment_id = $2, updated_at = $3
+           WHERE registration_id = $1 AND status::text = 'active'
+           RETURNING *`,
+          [registrationId, paymentId, now],
+        );
+        return row ? mapReservation(row) : null;
+      } catch (err) {
+        logger.warn('Falha ao vincular reservation', {
+          message: err instanceof Error ? err.message : String(err),
+        });
+        return null;
+      }
+    }
+
     const supabase = getSupabase();
 
     if (!supabase) {
@@ -1059,20 +1616,7 @@ export class PaymentRepository {
     }
     if (!data) return null;
 
-    return {
-      id: String(data.id),
-      registrationId: String(data.registration_id),
-      categoryId: (data.category_id as string) ?? null,
-      paymentId: (data.payment_id as string) ?? null,
-      quantity: Number(data.quantity ?? 1),
-      status: data.status as ReservationStatus,
-      reservedAt: (data.reserved_at as string) ?? null,
-      expiresAt: (data.expires_at as string) ?? null,
-      confirmedAt: (data.confirmed_at as string) ?? null,
-      releasedAt: (data.released_at as string) ?? null,
-      createdAt: String(data.created_at),
-      updatedAt: String(data.updated_at),
-    };
+    return mapReservation(data as Record<string, unknown>);
   }
 
   async confirmReservation(
@@ -1080,6 +1624,26 @@ export class PaymentRepository {
     registrationId: string,
   ): Promise<ReservationRecord | null> {
     const now = nowIso();
+
+    if (hasDatabase()) {
+      try {
+        const row = await queryOne<Record<string, unknown>>(
+          `UPDATE registration_reservations
+           SET status = 'confirmed',
+               payment_id = $2,
+               confirmed_at = $3,
+               updated_at = $3
+           WHERE registration_id = $1
+             AND (payment_id = $2 OR status::text = 'active')
+           RETURNING *`,
+          [registrationId, paymentId, now],
+        );
+        return row ? mapReservation(row) : null;
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
 
     if (!supabase) {
@@ -1118,20 +1682,7 @@ export class PaymentRepository {
     if (error) throw AppError.internal(error.message);
     if (!data) return null;
 
-    return {
-      id: String(data.id),
-      registrationId: String(data.registration_id),
-      categoryId: (data.category_id as string) ?? null,
-      paymentId: (data.payment_id as string) ?? null,
-      quantity: Number(data.quantity ?? 1),
-      status: data.status as ReservationStatus,
-      reservedAt: (data.reserved_at as string) ?? null,
-      expiresAt: (data.expires_at as string) ?? null,
-      confirmedAt: (data.confirmed_at as string) ?? null,
-      releasedAt: (data.released_at as string) ?? null,
-      createdAt: String(data.created_at),
-      updatedAt: String(data.updated_at),
-    };
+    return mapReservation(data as Record<string, unknown>);
   }
 
   async expireReservation(
@@ -1139,6 +1690,22 @@ export class PaymentRepository {
     registrationId: string,
   ): Promise<ReservationRecord | null> {
     const now = nowIso();
+
+    if (hasDatabase()) {
+      try {
+        const row = await queryOne<Record<string, unknown>>(
+          `UPDATE registration_reservations
+           SET status = 'released', released_at = $2, updated_at = $2
+           WHERE payment_id = $1 AND status::text = 'active'
+           RETURNING *`,
+          [paymentId, now],
+        );
+        return row ? mapReservation(row) : null;
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
 
     if (!supabase) {
@@ -1174,20 +1741,7 @@ export class PaymentRepository {
     if (error) throw AppError.internal(error.message);
     if (!data) return null;
 
-    return {
-      id: String(data.id),
-      registrationId: String(data.registration_id),
-      categoryId: (data.category_id as string) ?? null,
-      paymentId: (data.payment_id as string) ?? null,
-      quantity: Number(data.quantity ?? 1),
-      status: data.status as ReservationStatus,
-      reservedAt: (data.reserved_at as string) ?? null,
-      expiresAt: (data.expires_at as string) ?? null,
-      confirmedAt: (data.confirmed_at as string) ?? null,
-      releasedAt: (data.released_at as string) ?? null,
-      createdAt: String(data.created_at),
-      updatedAt: String(data.updated_at),
-    };
+    return mapReservation(data as Record<string, unknown>);
   }
 
   /**
@@ -1231,6 +1785,18 @@ export class PaymentRepository {
   }
 
   async listPayments(limit = 50): Promise<PaymentRecord[]> {
+    if (hasDatabase()) {
+      try {
+        const { rows } = await query<Record<string, unknown>>(
+          `SELECT * FROM payments ORDER BY created_at DESC LIMIT $1`,
+          [limit],
+        );
+        return rows.map((row) => mapPayment(row));
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) {
       return Array.from(payments.values())
@@ -1254,6 +1820,25 @@ export class PaymentRepository {
   async listReconcilableSicrediPayments(limit = 50): Promise<PaymentRecord[]> {
     const sicredi = await this.findProviderByCode('sicredi');
     if (!sicredi) return [];
+
+    if (hasDatabase()) {
+      try {
+        const { rows } = await query<Record<string, unknown>>(
+          `SELECT * FROM payments
+           WHERE provider_id = $1
+             AND status::text = ANY($2::text[])
+             AND txid IS NOT NULL
+           ORDER BY created_at ASC
+           LIMIT $3`,
+          [sicredi.id, ['pending', 'active'], limit],
+        );
+        return rows
+          .map((row) => mapPayment(row))
+          .filter((p) => typeof p.txid === 'string' && p.txid.trim().length > 0);
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
 
     const supabase = getSupabase();
     if (!supabase) {
@@ -1287,6 +1872,22 @@ export class PaymentRepository {
 
   async findExpiredActivePayments(reference = new Date()): Promise<PaymentRecord[]> {
     const iso = reference.toISOString();
+
+    if (hasDatabase()) {
+      try {
+        const { rows } = await query<Record<string, unknown>>(
+          `SELECT * FROM payments
+           WHERE status::text = ANY($1::text[])
+             AND expires_at IS NOT NULL
+             AND expires_at <= $2::timestamptz`,
+          [['pending', 'active'], iso],
+        );
+        return rows.map((row) => mapPayment(row));
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) {
       return Array.from(payments.values()).filter(
@@ -1315,6 +1916,32 @@ export class PaymentRepository {
     reference = new Date(),
   ): Promise<Array<{ charge: PaymentChargeRecord; payment: PaymentRecord }>> {
     const iso = reference.toISOString();
+
+    if (hasDatabase()) {
+      try {
+        const { rows } = await query<Record<string, unknown>>(
+          `SELECT * FROM payment_charges
+           WHERE status::text = ANY($1::text[])
+             AND expires_at IS NOT NULL
+             AND expires_at <= $2::timestamptz
+           ORDER BY expires_at ASC
+           LIMIT $3`,
+          [['pending', 'active'], iso, Math.max(limit * 3, limit)],
+        );
+        const out: Array<{ charge: PaymentChargeRecord; payment: PaymentRecord }> = [];
+        for (const row of rows) {
+          const charge = mapCharge(row);
+          const payment = await this.findPaymentById(charge.paymentId);
+          if (!payment || payment.status === 'paid') continue;
+          out.push({ charge, payment });
+          if (out.length >= limit) break;
+        }
+        return out;
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
 
     if (!supabase) {
@@ -1378,6 +2005,18 @@ export class PaymentRepository {
   }
 
   async findProviderById(providerId: string): Promise<PaymentProviderRecord | null> {
+    if (hasDatabase()) {
+      try {
+        const row = await queryOne<Record<string, unknown>>(
+          `SELECT * FROM payment_providers WHERE id = $1 LIMIT 1`,
+          [providerId],
+        );
+        return row ? mapProvider(row) : null;
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) return providers.get(providerId) ?? null;
     const { data, error } = await supabase
@@ -1387,24 +2026,24 @@ export class PaymentRepository {
       .maybeSingle();
     if (error) throw AppError.internal(error.message);
     if (!data) return null;
-    const row = data as Record<string, unknown>;
-    return {
-      id: String(row.id),
-      name: String(row.name),
-      code: String(row.code),
-      environment: (row.environment as string) ?? null,
-      isActive: Boolean(row.is_active),
-      isDefault: Boolean(row.is_default),
-      supportsDynamicCharge: Boolean(row.supports_dynamic_charge),
-      supportsWebhook: Boolean(row.supports_webhook),
-      defaultExpirationSeconds:
-        row.default_expiration_seconds != null
-          ? Number(row.default_expiration_seconds)
-          : null,
-    };
+    return mapProvider(data as Record<string, unknown>);
   }
 
   async findAthleteById(athleteId: string): Promise<AthleteRecord | null> {
+    if (hasDatabase()) {
+      try {
+        const row = await queryOne<Record<string, unknown>>(
+          `SELECT id, full_name, cpf, email, phone, birth_date, gender, shirt_size,
+                  emergency_name, emergency_phone, medical_restrictions
+           FROM athletes WHERE id = $1 LIMIT 1`,
+          [athleteId],
+        );
+        return row ? mapAthleteRow(row) : null;
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) return athletes.get(athleteId) ?? null;
     const { data, error } = await supabase
@@ -1421,6 +2060,21 @@ export class PaymentRepository {
 
   async findAthleteByCpf(cpfDigits: string): Promise<AthleteRecord | null> {
     const digits = cpfDigits.replace(/\D/g, '');
+
+    if (hasDatabase()) {
+      try {
+        const row = await queryOne<Record<string, unknown>>(
+          `SELECT id, full_name, cpf, email, phone, birth_date, gender, shirt_size,
+                  emergency_name, emergency_phone, medical_restrictions
+           FROM athletes WHERE cpf = $1 LIMIT 1`,
+          [digits],
+        );
+        return row ? mapAthleteRow(row) : null;
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) {
       for (const a of athletes.values()) {
@@ -1461,6 +2115,41 @@ export class PaymentRepository {
       'paid',
       'confirmed',
     ];
+
+    if (hasDatabase()) {
+      try {
+        const { rows: athleteRows } = await query<Record<string, unknown>>(
+          `SELECT id, cpf FROM athletes WHERE cpf = ANY($1::text[])`,
+          [cpfs],
+        );
+        const athleteIds = athleteRows.map((r) => String(r.id));
+        if (athleteIds.length === 0) return [];
+
+        const { rows: linkRows } = await query<Record<string, unknown>>(
+          `SELECT registration_id FROM registration_athletes
+           WHERE athlete_id = ANY($1::uuid[])`,
+          [athleteIds],
+        );
+        const regIds = [
+          ...new Set(linkRows.map((r) => String(r.registration_id))),
+        ];
+        if (regIds.length === 0) return [];
+
+        const { rows: regRows } = await query<Record<string, unknown>>(
+          `SELECT * FROM registrations
+           WHERE id = ANY($1::uuid[])
+             AND event_id = $2
+             AND category_id = $3
+             AND status::text = ANY($4::text[])`,
+          [regIds, input.eventId, input.categoryId, statuses],
+        );
+        return regRows
+          .map((row) => mapRegistration(row))
+          .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
 
     const supabase = getSupabase();
     if (!supabase) {
@@ -1595,6 +2284,78 @@ export class PaymentRepository {
       emergencyPhone: input.emergencyPhone?.trim() || null,
       medicalRestrictions: input.medicalNotes?.trim() || null,
     };
+
+    if (hasDatabase()) {
+      try {
+        const row = await queryOne<Record<string, unknown>>(
+          `INSERT INTO athletes (
+             id, full_name, cpf, email, phone, birth_date, gender,
+             shirt_size, emergency_name, emergency_phone, medical_restrictions,
+             is_public_profile, consent_image, consent_lgpd, consent_whatsapp, consent_email
+           ) VALUES (
+             $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,false,true,true,true,true
+           ) RETURNING id, full_name, cpf, email, phone, birth_date, gender,
+                      shirt_size, emergency_name, emergency_phone, medical_restrictions`,
+          [
+            record.id,
+            record.fullName,
+            record.cpf,
+            record.email,
+            record.phone,
+            record.birthDate,
+            record.gender,
+            record.shirtSize,
+            record.emergencyName,
+            record.emergencyPhone,
+            record.medicalRestrictions,
+          ],
+        );
+        if (!row) throw new Error('insert athletes returned no row');
+        return mapAthleteRow(row);
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
+    if (hasDatabase()) {
+      try {
+        const insert: Record<string, unknown> = {
+          id: record.id,
+          full_name: record.fullName,
+          cpf: record.cpf,
+          email: record.email,
+          phone: record.phone,
+          birth_date: record.birthDate,
+          gender: record.gender,
+          is_public_profile: false,
+          consent_image: true,
+          consent_lgpd: true,
+          consent_whatsapp: true,
+          consent_email: true,
+        };
+        if (record.shirtSize) insert.shirt_size = record.shirtSize;
+        if (record.emergencyName) insert.emergency_name = record.emergencyName;
+        if (record.emergencyPhone) insert.emergency_phone = record.emergencyPhone;
+        if (record.medicalRestrictions) {
+          insert.medical_restrictions = record.medicalRestrictions;
+        }
+
+        const cols = Object.keys(insert);
+        const placeholders = cols.map((_, i) => `$${i + 1}`);
+        const row = await queryOne<Record<string, unknown>>(
+          `INSERT INTO athletes (${cols.join(', ')})
+           VALUES (${placeholders.join(', ')})
+           RETURNING id, full_name, cpf, email, phone, birth_date, gender, shirt_size,
+                     emergency_name, emergency_phone, medical_restrictions`,
+          cols.map((c) => insert[c]),
+        );
+        if (!row) throw new Error('insert athletes returned no row');
+        return mapAthleteRow(row);
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) {
       athletes.set(record.id, record);
@@ -1673,6 +2434,68 @@ export class PaymentRepository {
           : existing.medicalRestrictions,
     };
 
+    if (hasDatabase()) {
+      try {
+        const row = await queryOne<Record<string, unknown>>(
+          `UPDATE athletes SET
+             full_name = $2, email = $3, phone = $4, birth_date = $5, gender = $6,
+             shirt_size = $7, emergency_name = $8, emergency_phone = $9,
+             medical_restrictions = $10
+           WHERE id = $1
+           RETURNING id, full_name, cpf, email, phone, birth_date, gender,
+                     shirt_size, emergency_name, emergency_phone, medical_restrictions`,
+          [
+            athleteId,
+            next.fullName,
+            next.email,
+            next.phone,
+            next.birthDate,
+            next.gender,
+            next.shirtSize,
+            next.emergencyName,
+            next.emergencyPhone,
+            next.medicalRestrictions,
+          ],
+        );
+        if (!row) throw AppError.notFound('Atleta não encontrado');
+        return mapAthleteRow(row);
+      } catch (err) {
+        if (err instanceof AppError) throw err;
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
+    if (hasDatabase()) {
+      try {
+        const row = await queryOne<Record<string, unknown>>(
+          `UPDATE athletes SET
+             full_name = $2, email = $3, phone = $4, birth_date = $5, gender = $6,
+             shirt_size = $7, emergency_name = $8, emergency_phone = $9,
+             medical_restrictions = $10
+           WHERE id = $1
+           RETURNING id, full_name, cpf, email, phone, birth_date, gender, shirt_size,
+                     emergency_name, emergency_phone, medical_restrictions`,
+          [
+            athleteId,
+            next.fullName,
+            next.email,
+            next.phone,
+            next.birthDate,
+            next.gender,
+            next.shirtSize,
+            next.emergencyName,
+            next.emergencyPhone,
+            next.medicalRestrictions,
+          ],
+        );
+        if (!row) throw AppError.notFound('Atleta não encontrado');
+        return mapAthleteRow(row);
+      } catch (err) {
+        if (err instanceof AppError) throw err;
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) {
       athletes.set(next.id, next);
@@ -1718,6 +2541,32 @@ export class PaymentRepository {
       email: input.email?.trim() || null,
       relationship: (input.relationship ?? 'responsável').trim() || 'responsável',
     };
+
+    if (hasDatabase()) {
+      try {
+        const row = await queryOne<Record<string, unknown>>(
+          `INSERT INTO guardians
+             (id, athlete_id, full_name, cpf, phone, email, relationship, accepted_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+           RETURNING id, athlete_id, full_name, cpf, phone, email, relationship`,
+          [
+            record.id,
+            record.athleteId,
+            record.fullName,
+            record.cpf,
+            record.phone,
+            record.email,
+            record.relationship,
+            nowIso(),
+          ],
+        );
+        if (!row) throw new Error('insert guardians returned no row');
+        return mapGuardian(row);
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) {
       guardians.set(record.id, record);
@@ -1738,15 +2587,7 @@ export class PaymentRepository {
       .select('id, athlete_id, full_name, cpf, phone, email, relationship')
       .single();
     if (error) throw AppError.internal(error.message);
-    return {
-      id: String(data.id),
-      athleteId: String(data.athlete_id),
-      fullName: String(data.full_name),
-      cpf: String(data.cpf),
-      phone: String(data.phone),
-      email: (data.email as string) ?? null,
-      relationship: String(data.relationship ?? 'responsável'),
-    };
+    return mapGuardian(data as Record<string, unknown>);
   }
 
   async createTeam(input: {
@@ -1761,6 +2602,22 @@ export class PaymentRepository {
       name: input.name.trim(),
       isPublic: false,
     };
+
+    if (hasDatabase()) {
+      try {
+        const row = await queryOne<Record<string, unknown>>(
+          `INSERT INTO teams (id, event_id, category_id, name, is_public)
+           VALUES ($1,$2,$3,$4,false)
+           RETURNING id, event_id, category_id, name, is_public`,
+          [record.id, record.eventId, record.categoryId, record.name],
+        );
+        if (!row) throw new Error('insert teams returned no row');
+        return mapTeam(row);
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) {
       teams.set(record.id, record);
@@ -1778,16 +2635,22 @@ export class PaymentRepository {
       .select('id, event_id, category_id, name, is_public')
       .single();
     if (error) throw AppError.internal(error.message);
-    return {
-      id: String(data.id),
-      eventId: String(data.event_id),
-      categoryId: String(data.category_id),
-      name: String(data.name),
-      isPublic: Boolean(data.is_public),
-    };
+    return mapTeam(data as Record<string, unknown>);
   }
 
   async findWaiverByRegistrationId(registrationId: string): Promise<WaiverRecord | null> {
+    if (hasDatabase()) {
+      try {
+        const row = await queryOne<Record<string, unknown>>(
+          `SELECT * FROM waivers WHERE registration_id = $1 LIMIT 1`,
+          [registrationId],
+        );
+        return row ? mapWaiver(row) : null;
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) {
       return (
@@ -1802,17 +2665,7 @@ export class PaymentRepository {
       .maybeSingle();
     if (error) throw AppError.internal(error.message);
     if (!data) return null;
-    return {
-      id: String(data.id),
-      registrationId: String(data.registration_id),
-      athleteId: (data.athlete_id as string) ?? null,
-      regulationAccepted: Boolean(data.regulation_accepted),
-      lgpdAccepted: Boolean(data.lgpd_accepted),
-      imageUseAccepted: Boolean(data.image_use_accepted),
-      fitnessDeclarationAccepted: Boolean(data.fitness_declaration_accepted),
-      signatureUrl: (data.signature_url as string) ?? null,
-      signedAt: (data.signed_at as string) ?? null,
-    };
+    return mapWaiver(data as Record<string, unknown>);
   }
 
   async createWaiver(input: {
@@ -1835,6 +2688,34 @@ export class PaymentRepository {
       signatureUrl: input.signatureUrl ?? null,
       signedAt: nowIso(),
     };
+
+    if (hasDatabase()) {
+      try {
+        const row = await queryOne<Record<string, unknown>>(
+          `INSERT INTO waivers (
+             id, registration_id, athlete_id, regulation_accepted, lgpd_accepted,
+             image_use_accepted, fitness_declaration_accepted, signature_url, signed_at
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+           RETURNING *`,
+          [
+            record.id,
+            record.registrationId,
+            record.athleteId,
+            record.regulationAccepted,
+            record.lgpdAccepted,
+            record.imageUseAccepted,
+            record.fitnessDeclarationAccepted,
+            record.signatureUrl,
+            record.signedAt,
+          ],
+        );
+        if (!row) throw new Error('insert waivers returned no row');
+        return mapWaiver(row);
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) {
       waivers.set(record.id, record);
@@ -1856,17 +2737,7 @@ export class PaymentRepository {
       .select('*')
       .single();
     if (error) throw AppError.internal(error.message);
-    return {
-      id: String(data.id),
-      registrationId: String(data.registration_id),
-      athleteId: (data.athlete_id as string) ?? null,
-      regulationAccepted: Boolean(data.regulation_accepted),
-      lgpdAccepted: Boolean(data.lgpd_accepted),
-      imageUseAccepted: Boolean(data.image_use_accepted),
-      fitnessDeclarationAccepted: Boolean(data.fitness_declaration_accepted),
-      signatureUrl: (data.signature_url as string) ?? null,
-      signedAt: (data.signed_at as string) ?? null,
-    };
+    return mapWaiver(data as Record<string, unknown>);
   }
 
   async createRegistration(input: {
@@ -1897,15 +2768,69 @@ export class PaymentRepository {
       updatedAt: now,
     };
 
+    // `registrations.registration_number` é INT (sequence). Nunca enviar "INS-…" —
+    // isso gera: invalid input syntax for type integer.
+    // Só persiste número puro quando o caller passa um inteiro; senão usa o DEFAULT nextval.
+    const numericNumber = String(input.registrationNumber ?? '').trim();
+    const hasNumericNumber = /^\d+$/.test(numericNumber);
+
+    if (hasDatabase()) {
+      try {
+        const row = hasNumericNumber
+          ? await queryOne<Record<string, unknown>>(
+              `INSERT INTO registrations (
+                 id, event_id, category_id, team_id, format, total_price, status,
+                 reservation_id, coupon_id, registration_number, created_at, updated_at
+               ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+               RETURNING *`,
+              [
+                record.id,
+                record.eventId,
+                record.categoryId,
+                record.teamId,
+                record.format,
+                record.totalPrice,
+                record.status,
+                record.reservationId,
+                record.couponId,
+                Number(numericNumber),
+                record.createdAt,
+                record.updatedAt,
+              ],
+            )
+          : await queryOne<Record<string, unknown>>(
+              `INSERT INTO registrations (
+                 id, event_id, category_id, team_id, format, total_price, status,
+                 reservation_id, coupon_id, created_at, updated_at
+               ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+               RETURNING *`,
+              [
+                record.id,
+                record.eventId,
+                record.categoryId,
+                record.teamId,
+                record.format,
+                record.totalPrice,
+                record.status,
+                record.reservationId,
+                record.couponId,
+                record.createdAt,
+                record.updatedAt,
+              ],
+            );
+        if (!row) throw new Error('insert registrations returned no row');
+        return mapRegistration(row);
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) {
       registrations.set(record.id, record);
       return record;
     }
 
-    // `registrations.registration_number` é INT (sequence). Nunca enviar "INS-…" —
-    // isso gera: invalid input syntax for type integer.
-    // Só persiste número puro quando o caller passa um inteiro; senão usa o DEFAULT nextval.
     const insertRow: Record<string, unknown> = {
       id: record.id,
       event_id: record.eventId,
@@ -1919,8 +2844,7 @@ export class PaymentRepository {
       updated_at: record.updatedAt,
       ...(input.couponId ? { coupon_id: input.couponId } : {}),
     };
-    const numericNumber = String(input.registrationNumber ?? '').trim();
-    if (/^\d+$/.test(numericNumber)) {
+    if (hasNumericNumber) {
       insertRow.registration_number = Number(numericNumber);
     }
 
@@ -1944,6 +2868,27 @@ export class PaymentRepository {
       athleteId: input.athleteId,
       role: input.role ?? null,
     };
+
+    if (hasDatabase()) {
+      try {
+        const row = await queryOne<Record<string, unknown>>(
+          `INSERT INTO registration_athletes (id, registration_id, athlete_id, role)
+           VALUES ($1,$2,$3,$4)
+           RETURNING *`,
+          [record.id, record.registrationId, record.athleteId, record.role],
+        );
+        if (!row) throw new Error('insert registration_athletes returned no row');
+        return {
+          id: String(row.id),
+          registrationId: String(row.registration_id),
+          athleteId: String(row.athlete_id),
+          role: (row.role as string) ?? null,
+        };
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) {
       registrationAthletes.set(record.id, record);
@@ -1991,6 +2936,37 @@ export class PaymentRepository {
       updatedAt: now,
     };
 
+    if (hasDatabase()) {
+      try {
+        const row = await queryOne<Record<string, unknown>>(
+          `INSERT INTO registration_reservations (
+             id, registration_id, category_id, payment_id, quantity, status,
+             reserved_at, expires_at, created_at, updated_at
+           ) VALUES ($1,$2,$3,null,$4,$5,$6,$7,$8,$9)
+           RETURNING *`,
+          [
+            record.id,
+            record.registrationId,
+            record.categoryId,
+            record.quantity,
+            record.status,
+            record.reservedAt,
+            record.expiresAt,
+            record.createdAt,
+            record.updatedAt,
+          ],
+        );
+        if (!row) throw new Error('insert registration_reservations returned no row');
+        await query(
+          `UPDATE registrations SET reservation_id = $2, updated_at = $3 WHERE id = $1`,
+          [input.registrationId, record.id, now],
+        );
+        return mapReservation(row);
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) {
       reservations.set(record.id, record);
@@ -2024,25 +3000,32 @@ export class PaymentRepository {
       .update({ reservation_id: record.id, updated_at: now })
       .eq('id', input.registrationId);
 
-    return {
-      id: String(data.id),
-      registrationId: String(data.registration_id),
-      categoryId: (data.category_id as string) ?? null,
-      paymentId: (data.payment_id as string) ?? null,
-      quantity: Number(data.quantity ?? 1),
-      status: data.status as ReservationStatus,
-      reservedAt: (data.reserved_at as string) ?? null,
-      expiresAt: (data.expires_at as string) ?? null,
-      confirmedAt: (data.confirmed_at as string) ?? null,
-      releasedAt: (data.released_at as string) ?? null,
-      createdAt: String(data.created_at),
-      updatedAt: String(data.updated_at),
-    };
+    return mapReservation(data as Record<string, unknown>);
   }
 
   async listAthletesForRegistration(
     registrationId: string,
   ): Promise<Array<AthleteRecord & { role: string | null }>> {
+    if (hasDatabase()) {
+      try {
+        const { rows } = await query<Record<string, unknown>>(
+          `SELECT ra.role,
+                  a.id, a.full_name, a.cpf, a.email, a.phone, a.birth_date, a.gender,
+                  a.shirt_size, a.emergency_name, a.emergency_phone, a.medical_restrictions
+           FROM registration_athletes ra
+           JOIN athletes a ON a.id = ra.athlete_id
+           WHERE ra.registration_id = $1`,
+          [registrationId],
+        );
+        return rows.map((row) => ({
+          ...mapAthleteRow(row),
+          role: (row.role as string) ?? null,
+        }));
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) {
       const links = Array.from(registrationAthletes.values()).filter(
@@ -2117,6 +3100,18 @@ export class PaymentRepository {
 
   /** Lista completa em memória / amostra ampla no Supabase para agregações admin. */
   async listAllPaymentsForAdmin(limit = 5000): Promise<PaymentRecord[]> {
+    if (hasDatabase()) {
+      try {
+        const { rows } = await query<Record<string, unknown>>(
+          `SELECT * FROM payments ORDER BY created_at DESC LIMIT $1`,
+          [limit],
+        );
+        return rows.map((row) => mapPayment(row));
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) {
       return Array.from(payments.values()).sort((a, b) =>
@@ -2137,6 +3132,24 @@ export class PaymentRepository {
   ): Promise<Map<string, number>> {
     const result = new Map<string, number>();
     if (paymentIds.length === 0) return result;
+
+    if (hasDatabase()) {
+      try {
+        const { rows } = await query<{ payment_id: string; count: string }>(
+          `SELECT payment_id, count(*)::text AS count
+           FROM payment_charges
+           WHERE payment_id = ANY($1::uuid[])
+           GROUP BY payment_id`,
+          [paymentIds],
+        );
+        for (const row of rows) {
+          result.set(String(row.payment_id), Number(row.count));
+        }
+        return result;
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
 
     const supabase = getSupabase();
     if (!supabase) {
@@ -2163,6 +3176,23 @@ export class PaymentRepository {
   ): Promise<Map<string, PaymentChargeRecord>> {
     const result = new Map<string, PaymentChargeRecord>();
     if (paymentIds.length === 0) return result;
+
+    if (hasDatabase()) {
+      try {
+        const { rows } = await query<Record<string, unknown>>(
+          `SELECT * FROM payment_charges
+           WHERE payment_id = ANY($1::uuid[]) AND is_current = true`,
+          [paymentIds],
+        );
+        for (const row of rows) {
+          const charge = mapCharge(row);
+          result.set(charge.paymentId, charge);
+        }
+        return result;
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
 
     const supabase = getSupabase();
     if (!supabase) {
