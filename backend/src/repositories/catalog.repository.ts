@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { hasDatabase, query, queryOne } from '../config/database.js';
 import { getSupabase } from '../config/supabase.js';
 import { paymentRepository } from './payment.repository.js';
 import { AppError } from '../utils/app-error.js';
@@ -358,6 +359,21 @@ export class CatalogRepository {
   }
 
   async findPublishedEventBySlug(slug: string): Promise<PublicEventRecord | null> {
+    if (hasDatabase()) {
+      try {
+        const row = await queryOne<Record<string, unknown>>(
+          `SELECT * FROM events WHERE slug = $1 AND deleted_at IS NULL LIMIT 1`,
+          [slug],
+        );
+        if (!row) return null;
+        const event = mapEvent(row);
+        if (!isEventPubliclyEligible(event)) return null;
+        return event;
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) {
       for (const event of events.values()) {
@@ -380,6 +396,18 @@ export class CatalogRepository {
   }
 
   async findEventById(eventId: string): Promise<PublicEventRecord | null> {
+    if (hasDatabase()) {
+      try {
+        const row = await queryOne<Record<string, unknown>>(
+          `SELECT * FROM events WHERE id = $1 AND deleted_at IS NULL LIMIT 1`,
+          [eventId],
+        );
+        return row ? mapEvent(row) : null;
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) return events.get(eventId) ?? null;
     const { data, error } = await supabase
@@ -393,6 +421,18 @@ export class CatalogRepository {
   }
 
   async listPriceBatchesByEventId(eventId: string): Promise<PublicPriceBatchRecord[]> {
+    if (hasDatabase()) {
+      try {
+        const { rows } = await query<Record<string, unknown>>(
+          `SELECT * FROM price_batches WHERE event_id = $1 AND deleted_at IS NULL`,
+          [eventId],
+        );
+        return rows.map((row) => mapPriceBatch(row));
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) {
       return Array.from(priceBatches.values()).filter((b) => b.eventId === eventId);
@@ -415,6 +455,21 @@ export class CatalogRepository {
     batchIds: string[],
   ): Promise<PublicPriceBatchCategoryOverride[]> {
     if (!batchIds.length) return [];
+
+    if (hasDatabase()) {
+      try {
+        const { rows } = await query<Record<string, unknown>>(
+          `SELECT id, batch_id, category_id, price_per_athlete, price_per_team, is_active, slots, created_at, updated_at
+           FROM price_batch_categories
+           WHERE batch_id = ANY($1::uuid[])`,
+          [batchIds],
+        );
+        return rows.map((row) => mapPriceBatchCategoryOverride(row));
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) {
       return Array.from(priceBatchOverrides.values()).filter((o) =>
@@ -556,8 +611,91 @@ export class CatalogRepository {
     return { batches, overrides };
   }
 
+  private async loadCategoryRowsByEventId(eventId: string): Promise<Record<string, unknown>[]> {
+    try {
+      const { rows } = await query<Record<string, unknown>>(
+        `SELECT * FROM categories
+         WHERE event_id = $1 AND deleted_at IS NULL
+         ORDER BY order_index ASC`,
+        [eventId],
+      );
+      return rows;
+    } catch (primaryErr) {
+      try {
+        const { rows } = await query<Record<string, unknown>>(
+          `SELECT * FROM event_categories
+           WHERE event_id = $1 AND deleted_at IS NULL
+           ORDER BY order_index ASC`,
+          [eventId],
+        );
+        return rows;
+      } catch {
+        throw AppError.internal(
+          primaryErr instanceof Error ? primaryErr.message : String(primaryErr),
+        );
+      }
+    }
+  }
+
+  private async loadCategoryRowById(categoryId: string): Promise<Record<string, unknown> | null> {
+    try {
+      const row = await queryOne<Record<string, unknown>>(
+        `SELECT * FROM categories WHERE id = $1 AND deleted_at IS NULL LIMIT 1`,
+        [categoryId],
+      );
+      if (row) return row;
+    } catch {
+      // tenta event_categories
+    }
+    try {
+      return await queryOne<Record<string, unknown>>(
+        `SELECT * FROM event_categories WHERE id = $1 AND deleted_at IS NULL LIMIT 1`,
+        [categoryId],
+      );
+    } catch (err) {
+      throw AppError.internal(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  private async loadActiveCategoryRowBySlug(
+    eventId: string,
+    categorySlug: string,
+  ): Promise<Record<string, unknown> | null> {
+    try {
+      const row = await queryOne<Record<string, unknown>>(
+        `SELECT * FROM categories
+         WHERE event_id = $1 AND slug = $2 AND is_active = true AND deleted_at IS NULL
+         LIMIT 1`,
+        [eventId, categorySlug],
+      );
+      if (row) return row;
+    } catch {
+      // tenta event_categories
+    }
+    try {
+      return await queryOne<Record<string, unknown>>(
+        `SELECT * FROM event_categories
+         WHERE event_id = $1 AND slug = $2 AND is_active = true AND deleted_at IS NULL
+         LIMIT 1`,
+        [eventId, categorySlug],
+      );
+    } catch (err) {
+      throw AppError.internal(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   async listCategoriesByEventId(eventId: string): Promise<PublicCategoryRecord[]> {
     const { batches, overrides } = await this.loadBatchesAndOverrides(eventId);
+
+    if (hasDatabase()) {
+      const rows = await this.loadCategoryRowsByEventId(eventId);
+      const out: PublicCategoryRecord[] = [];
+      for (const row of rows) {
+        out.push(await this.hydrateCategory(row, batches, overrides));
+      }
+      return out;
+    }
+
     const supabase = getSupabase();
 
     if (!supabase) {
@@ -598,6 +736,13 @@ export class CatalogRepository {
   }
 
   async findCategoryById(categoryId: string): Promise<PublicCategoryRecord | null> {
+    if (hasDatabase()) {
+      const row = await this.loadCategoryRowById(categoryId);
+      if (!row) return null;
+      const { batches, overrides } = await this.loadBatchesAndOverrides(String(row.event_id));
+      return this.hydrateCategory(row, batches, overrides);
+    }
+
     const supabase = getSupabase();
     if (!supabase) {
       const base = categories.get(categoryId);
@@ -643,6 +788,13 @@ export class CatalogRepository {
     categorySlug: string,
   ): Promise<PublicCategoryRecord | null> {
     const { batches, overrides } = await this.loadBatchesAndOverrides(eventId);
+
+    if (hasDatabase()) {
+      const row = await this.loadActiveCategoryRowBySlug(eventId, categorySlug);
+      if (!row) return null;
+      return this.hydrateCategory(row, batches, overrides);
+    }
+
     const supabase = getSupabase();
 
     if (!supabase) {

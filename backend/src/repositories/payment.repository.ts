@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { hasDatabase, queryOne } from '../config/database.js';
 import { getSupabase } from '../config/supabase.js';
 import type {
   AthleteRecord,
@@ -2080,6 +2081,22 @@ export class PaymentRepository {
    */
   async countOccupyingRegistrationsByCategoryId(categoryId: string): Promise<number> {
     const occupying = new Set(['pending_payment', 'paid', 'confirmed']);
+
+    if (hasDatabase()) {
+      try {
+        const row = await queryOne<{ count: string }>(
+          `SELECT count(*)::text AS count
+           FROM registrations
+           WHERE category_id = $1
+             AND status::text = ANY($2::text[])`,
+          [categoryId, ['pending_payment', 'paid', 'confirmed']],
+        );
+        return Number(row?.count ?? 0);
+      } catch (err) {
+        throw AppError.internal(err instanceof Error ? err.message : String(err));
+      }
+    }
+
     const supabase = getSupabase();
     if (!supabase) {
       let count = 0;

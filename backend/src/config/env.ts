@@ -48,6 +48,8 @@ const baseSchema = z.object({
 
   SUPABASE_URL: z.string().optional().default(''),
   SUPABASE_SERVICE_ROLE_KEY: z.string().optional().default(''),
+  /** Postgres direto (Plano B). Quando setado, repos preferem SQL via `pg` em vez de PostgREST. */
+  DATABASE_URL: z.string().optional().default(''),
 
   PAYMENT_RECONCILIATION_ENABLED: z
     .enum(['true', 'false'])
